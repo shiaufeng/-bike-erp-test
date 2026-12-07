@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>進料驗收｜自行車零件廠 ERP</title>
+<link rel="stylesheet" href="style.css">
+<!--
+  進料驗收：供應商送貨到廠，倉管點收數量、檢查品質，記錄合格與不合格數量
+  資料存在 Firestore 集合 receivings（自動編號）
+  admin、warehouse 可以新增；只有 admin 可以刪除
+-->
+</head>
+<body class="loading">
+<header id="appHeader"></header>
+<main>
+  <section class="card">
+    <h2>進料驗收</h2>
+    <p class="muted">供應商送貨到廠時填寫：點收到貨數量、檢查品質，記錄合格與不合格數量。</p>
+    <div class="row">
+      <div><label for="rDate">驗收日期 *</label><input id="rDate" type="date"></div>
+      <div><label for="rPo">採購單號</label><input id="rPo" placeholder="例如 PO-1201"></div>
+      <div><label for="rSupplier">供應商 *</label>
+        <select id="rSupplier">
+          <option value="S01">S01 大肚鋁業有限公司</option>
+          <option value="S02">S02 精準軸承股份有限公司</option>
+          <option value="S03">S03 大雅五金包材行</option>
+        </select></div>
+    </div>
+    <div class="row">
+      <div><label for="rItem">料號 *</label>
+        <select id="rItem">
+          <option value="RM-01">RM-01 6061 鋁合金棒材（kg）</option>
+          <option value="RM-02">RM-02 鋁合金管材（支）</option>
+          <option value="RM-03">RM-03 培林軸承（個）</option>
+          <option value="RM-04">RM-04 踏板軸心（支）</option>
+          <option value="RM-05">RM-05 防滑釘（包）</option>
+          <option value="RM-06">RM-06 螺絲組（組）</option>
+          <option value="RM-07">RM-07 座管束夾頭（個）</option>
+          <option value="RM-08">RM-08 花鼓軸心（支）</option>
+          <option value="RM-09">RM-09 包裝盒（個）</option>
+          <option value="RM-10">RM-10 花鼓殼鋁鍛件（個）</option>
+        </select></div>
+      <div><label for="rQty">到貨數量 *</label><input id="rQty" type="number" min="1"></div>
+      <div><label for="rGood">合格數量 *</label><input id="rGood" type="number" min="0"></div>
+    </div>
+    <p id="preview" class="muted">不合格數量與判定會自動計算</p>
+    <label for="rNote">備註（不合格原因）</label>
+    <input id="rNote" placeholder="例如 3 個軸承外圈刮傷，退回供應商">
+    <button id="btnSave">儲存驗收單</button>
+    <div id="msg" class="msg"></div>
+  </section>
+
+  <section class="card">
+    <h2>驗收紀錄</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>驗收日期</th><th>採購單號</th><th>供應商</th><th>料號</th>
+        <th class="num">到貨</th><th class="num">合格</th><th class="num">不合格</th><th class="num">不良率</th>
+        <th>判定</th><th>備註</th><th>驗收人</th><th></th></tr></thead>
+      <tbody id="list"><tr><td colspan="12">讀取中…</td></tr></tbody>
+    </table></div>
+  </section>
+</main>
+
+<script type="module">
+import {
+  requirePage, addData, listData, deleteData,
+  showMsg, esc, errorText, hasRole, currentProfile
+} from "./common.js";
+
+// 1. 頁面守門員：只有管理者和倉管能進來
+await requirePage({ roles: ["admin", "warehouse"] });
+
+// 2. 這一頁的功能
+const $ = id => document.getElementById(id);
+$("rDate").value = new Date().toISOString().slice(0, 10);
+
+// 依合格數量自動判定
+function judge(qty, good) {
+  if (good >= qty) return "全數允收";
+  if (good === 0) return "拒收";
+  return "部分允收";
+}
+function updatePreview() {
+  const qty = Number($("rQty").value), good = Number($("rGood").value);
+  if (!qty || $("rGood").value === "") { $("preview").textContent = "不合格數量與判定會自動計算"; return; }
+  const bad = qty - good;
+  $("preview").textContent = bad < 0 ? "合格數量不能大於到貨數量"
+    : `不合格 ${bad}，不良率 ${(bad / qty * 100).toFixed(1)}%，判定：${judge(qty, good)}`;
+}
+$("rQty").oninput = updatePreview;
+$("rGood").oninput = updatePreview;
+
+$("btnSave").onclick = async () => {
+  const qty = Number($("rQty").value), good = Number($("rGood").value);
+  if (!$("rDate").value || !qty || $("rGood").value === "") return showMsg("msg", "請填驗收日期、到貨數量、合格數量", "err");
+  if (good < 0 || good > qty) return showMsg("msg", "合格數量要在 0 到到貨數量之間", "err");
+  if (good < qty && !$("rNote").value.trim()) return showMsg("msg", "有不合格品時，請在備註寫原因", "err");
+  try {
+    await addData("receivings", {
+      date: $("rDate").value, po: $("rPo").value.trim(),
+      supplier: $("rSupplier").value, item: $("rItem").value,
+      qty, good, bad: qty - good, result: judge(qty, good),
+      note: $("rNote").value.trim(), inspector: currentProfile.name
+    });
+    showMsg("msg", "已儲存驗收單", "ok");
+    $("rQty").value = ""; $("rGood").value = ""; $("rNote").value = ""; updatePreview();
+    loadList();
+  } catch (err) { showMsg("msg", errorText(err), "err"); }
+};
+
+async function loadList() {
+  try {
+    const rows = (await listData("receivings", "date")).reverse();   // 新的在上面
+    $("list").innerHTML = rows.map(r => `<tr>
+      <td>${esc(r.date)}</td><td>${esc(r.po)}</td><td>${esc(r.supplier)}</td><td>${esc(r.item)}</td>
+      <td class="num">${r.qty}</td><td class="num">${r.good}</td><td class="num">${r.bad}</td>
+      <td class="num">${(r.bad / r.qty * 100).toFixed(1)}%</td>
+      <td>${esc(r.result)}</td><td>${esc(r.note)}</td><td>${esc(r.inspector)}</td>
+      <td>${hasRole("admin") ? `<button class="small danger" data-del="${esc(r.id)}">刪除</button>` : ""}</td>
+    </tr>`).join("") || '<tr><td colspan="12">還沒有驗收紀錄</td></tr>';
+    document.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+      if (!confirm("確定刪除這張驗收單？")) return;
+      try { await deleteData("receivings", b.dataset.del); loadList(); }
+      catch (err) { showMsg("msg", errorText(err), "err"); }
+    });
+  } catch (err) { showMsg("msg", errorText(err), "err"); }
+}
+loadList();
+</script>
+</body>
+</html>
